@@ -1,53 +1,68 @@
-<?php 
+<?php
+
+declare(strict_types=1);
 
 namespace Kaizerenrique\Consultabcv;
 
+use Illuminate\Http\Client\HttpClientException;
 use Illuminate\Support\Facades\Http;
 
-class Consultabcv{
-
-	/**
-	* Esta función no recibe ningún parámetro 
-	*
-	* @return Retorna un número decimal.
-	*/
-
-	public function valorbcv()
-    {
-	    try {
-	    	$url = 'http://bcv.org.ve/';
-
-	    	$response = Http::withOptions([
-				'verify' => false,
-			])->get($url);
-			
-	    	$respuesta = $response->getBody()->getContents();// accedemos a el contenido
-			$text = strip_tags($respuesta); //limpiamos
-
-			$findme = 'USD'; 
-			$pos = strpos($text, $findme);
-
-			$rempl = array('USD');
-
-		    $r = trim(str_replace($rempl, '|', self::limpiarCampo($text)));
-		    $resource = explode("|", $r);
-		    $datos = explode(" ", self::limpiarCampo($resource[2])); 
-
-		    $usd = $datos[0]; //obtenemos el valor del USD
-		    $num=str_replace(',','.',$usd); //reemplazamos la coma por un punto
-		    $valor = floatval($num); //convertimos en un numero
-	    	return  $valor;
-
-    	} catch (\Illuminate\Http\Client\ConnectionException $e) {
-	        report($e);	 
-	        return false;
-	        
-	    }
+class Consultabcv
+{
+    public function __construct(
+        private readonly string $url = 'https://bcv.org.ve/',
+        private readonly bool $verifySsl = false,
+    ) {
     }
 
-    public static function limpiarCampo($valor) {//Con esto limpiamos los errores de la pagina
-        $rempl = array('\n', '\t');
-        $r = trim(str_replace($rempl, ' ', $valor));
-        return str_replace("\r", "", str_replace("\n", "", str_replace("\t", "", $r)));
+    /**
+     * Obtiene el valor del USD publicado por el BCV.
+     *
+     * @return float|false Valor del USD o false si no se pudo obtener.
+     */
+    public function valorbcv(): float|false
+    {
+        try {
+            $response = Http::withOptions([
+                'verify' => $this->verifySsl,
+            ])->get($this->url)->throw();
+
+            $valor = self::extraerValor($response->body());
+
+            if ($valor === null) {
+                throw new \RuntimeException('No se encontró el valor del USD en la respuesta del BCV.');
+            }
+
+            return $valor;
+        } catch (HttpClientException|\RuntimeException $e) {
+            if (function_exists('report')) {
+                report($e);
+            }
+
+            return false;
+        }
+    }
+
+    /**
+     * Extrae el valor del USD desde el HTML publicado por el BCV.
+     */
+    public static function extraerValor(string $html): ?float
+    {
+        $html = preg_replace('/<(script|style)\b[^>]*>.*?<\/\1>/is', ' ', $html) ?? $html;
+        $text = self::limpiarCampo(strip_tags($html));
+
+        if (! preg_match('/\bUSD\b\s*:?\s*([0-9]+(?:[.,][0-9]+)?)/iu', $text, $coincidencia)) {
+            return null;
+        }
+
+        return (float) str_replace(',', '.', $coincidencia[1]);
+    }
+
+    /**
+     * Normaliza espacios y elimina saltos de línea y tabulaciones.
+     */
+    public static function limpiarCampo(?string $valor = ''): string
+    {
+        return trim(preg_replace('/[\r\n\t]+/', ' ', $valor ?? '') ?? '');
     }
 }
